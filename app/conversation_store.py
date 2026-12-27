@@ -5,10 +5,6 @@ from datetime import datetime
 from pathlib import Path
 
 
-DB_PATH = Path(
-    os.getenv("NDR_CONVERSATION_DB", "data/conversations.sqlite3")
-)
-
 DATETIME_FIELDS = {
     "started_at",
     "last_customer_activity_at",
@@ -18,9 +14,17 @@ DATETIME_FIELDS = {
 }
 
 
-def _connect():
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DB_PATH, timeout=10)
+def _database_url():
+    return os.getenv("DATABASE_URL", "").strip()
+
+
+def _sqlite_path():
+    return Path(
+        os.getenv("NDR_CONVERSATION_DB", "data/conversations.sqlite3")
+    )
+
+
+def _ensure_schema(connection):
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS conversations (
@@ -29,24 +33,60 @@ def _connect():
         )
         """
     )
-    return connection
 
 
-def save_conversation(conversation_id, conversation):
-    # Never persist the TMS credential in SQLite.
+def _serialize(conversation):
     safe_data = {
         key: value
         for key, value in conversation.items()
         if key != "tms_api_key"
     }
-    payload = json.dumps(
+    return json.dumps(
         safe_data,
         default=lambda value: value.isoformat()
         if isinstance(value, datetime)
         else str(value),
     )
 
-    with _connect() as connection:
+
+def _deserialize(payload):
+    conversation = json.loads(payload)
+
+    for field in DATETIME_FIELDS:
+        value = conversation.get(field)
+        if value:
+            conversation[field] = datetime.fromisoformat(value)
+
+    # Credentials are loaded from the app environment, never from the database.
+    conversation["tms_api_key"] = os.getenv("TMS_API_KEY", "")
+    return conversation
+
+
+def save_conversation(conversation_id, conversation):
+    payload = _serialize(conversation)
+    database_url = _database_url()
+
+    if database_url:
+        import psycopg
+
+        with psycopg.connect(database_url) as connection:
+            _ensure_schema(connection)
+            connection.execute(
+                """
+                INSERT INTO conversations (conversation_id, payload)
+                VALUES (%s, %s)
+                ON CONFLICT (conversation_id)
+                DO UPDATE SET payload = EXCLUDED.payload
+                """,
+                (conversation_id, payload),
+            )
+        return
+
+    path = _sqlite_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path, timeout=10)
+    try:
+        _ensure_schema(connection)
         connection.execute(
             """
             INSERT INTO conversations (conversation_id, payload)
@@ -56,25 +96,36 @@ def save_conversation(conversation_id, conversation):
             """,
             (conversation_id, payload),
         )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def load_conversations():
-    with _connect() as connection:
-        records = connection.execute(
-            "SELECT conversation_id, payload FROM conversations"
-        ).fetchall()
+    database_url = _database_url()
 
-    result = {}
-    for conversation_id, payload in records:
-        conversation = json.loads(payload)
+    if database_url:
+        import psycopg
 
-        for field in DATETIME_FIELDS:
-            value = conversation.get(field)
-            if value:
-                conversation[field] = datetime.fromisoformat(value)
+        with psycopg.connect(database_url) as connection:
+            _ensure_schema(connection)
+            rows = connection.execute(
+                "SELECT conversation_id, payload FROM conversations"
+            ).fetchall()
+    else:
+        path = _sqlite_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(path, timeout=10)
+        try:
+            _ensure_schema(connection)
+            rows = connection.execute(
+                "SELECT conversation_id, payload FROM conversations"
+            ).fetchall()
+            connection.commit()
+        finally:
+            connection.close()
 
-        # The credential comes from .env, never from the SQLite file.
-        conversation["tms_api_key"] = os.getenv("TMS_API_KEY", "")
-        result[conversation_id] = conversation
-
-    return result
+    return {
+        conversation_id: _deserialize(payload)
+        for conversation_id, payload in rows
+    }

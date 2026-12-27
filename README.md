@@ -8,7 +8,7 @@ A FastAPI demo for handling non-delivery reports (NDRs) through a customer conve
 - Handles reattempt scheduling, address correction, prepaid conversion, RTO confirmation, and opt-out.
 - Checks address pincodes with the TMS before updating an address.
 - Uses an optional Cloudflare LLM classifier for ambiguous replies. TMS actions remain behind deterministic checks and customer confirmation.
-- Stores conversation state in local SQLite at `data/conversations.sqlite3`. TMS credentials are excluded from the database.
+- Uses Neon PostgreSQL when `DATABASE_URL` is set, with local SQLite at `data/conversations.sqlite3` as a fallback. TMS credentials are excluded from both.
 - Shows conversations, message history, Ops assignment, and accepted recovery actions at `/ops`.
 - Runs a background follow-up check every 15 seconds. The default reminder and Ops handoff thresholds are 30 and 90 minutes.
 
@@ -19,6 +19,7 @@ Create a `.env` file with your own sandbox credentials:
 ```env
 TMS_BASE_URL=https://your-tms-sandbox-host
 TMS_API_KEY=your-tms-api-key
+DATABASE_URL=your-postgres-connection-string
 LLM_ENABLED=false
 
 ```
@@ -58,7 +59,7 @@ Open the Ops screen at `http://127.0.0.1:8000/ops`.
 Keep the challenge JSONL files in `data/`. They are ignored by Git. Run the 300-row evaluator with LLM calls disabled and a temporary database:
 
 ```bash
-NDR_CONVERSATION_DB=/tmp/dellivery-eval.sqlite3 LLM_ENABLED=false PYTHONPATH=. python3 - <<'PY'
+DATABASE_URL= NDR_CONVERSATION_DB=/tmp/dellivery-eval.sqlite3 LLM_ENABLED=false PYTHONPATH=. python3 - <<'PY'
 from datetime import datetime as BaseDateTime
 from app import main
 
