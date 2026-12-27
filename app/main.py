@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import unicodedata
@@ -437,6 +438,32 @@ def process_due_followups(now=None):
         save_conversation(conversation_id, conversation)
 
     return due_messages
+
+
+FOLLOWUP_POLL_SECONDS = 15
+
+
+async def followup_scheduler():
+    while True:
+        due_messages = process_due_followups()
+        for item in due_messages:
+            conversation_id = item["conversation_id"]
+            conversation = conversations.get(conversation_id)
+            if not conversation:
+                continue
+
+            conversation.setdefault("messages", []).append({
+                "role": "assistant",
+                "text": item["text"],
+                "at": datetime.now(IST).isoformat(),
+            })
+
+            if item["kind"] == "ops_handoff":
+                conversation["assigned_to_ops"] = True
+
+            save_conversation(conversation_id, conversation)
+
+        await asyncio.sleep(FOLLOWUP_POLL_SECONDS)
 
 
 @app.get("/health")
@@ -1022,3 +1049,19 @@ def receive_customer_message(
 from app.ops import build_ops_router
 
 app.include_router(build_ops_router(conversations))
+
+
+@app.on_event("startup")
+async def start_followup_scheduler():
+    app.state.followup_task = asyncio.create_task(followup_scheduler())
+
+
+@app.on_event("shutdown")
+async def stop_followup_scheduler():
+    task = getattr(app.state, "followup_task", None)
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
