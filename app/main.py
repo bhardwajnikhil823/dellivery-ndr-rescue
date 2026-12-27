@@ -3,6 +3,7 @@ import re
 import unicodedata
 import uuid
 from datetime import datetime, timedelta
+from functools import wraps
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.llm_client import LLMClientError, interpret_customer_message
 from app.tms_client import TMSAPIError, TMSClient
+from app.conversation_store import load_conversations, save_conversation
 
 
 load_dotenv()
@@ -19,7 +21,7 @@ IST = ZoneInfo("Asia/Kolkata")
 LLM_ENABLED = os.getenv("LLM_ENABLED", "false").casefold() in {
     "1", "true", "yes", "on"
 }
-conversations = {}
+conversations = load_conversations()
 
 
 def _minutes_setting(name: str, default: int) -> int:
@@ -47,6 +49,30 @@ class StartConversationRequest(BaseModel):
 
 class CustomerMessageRequest(BaseModel):
     text: str = Field(min_length=1, max_length=2000)
+
+
+def persist_customer_turn(handler):
+    @wraps(handler)
+    def wrapped(conversation_id, request):
+        result = handler(conversation_id, request)
+        conversation = conversations.get(conversation_id)
+        if conversation:
+            history = conversation.setdefault("messages", [])
+            history.append({
+                "role": "customer",
+                "text": request.text,
+                "at": datetime.now(IST).isoformat(),
+            })
+            for message in result.get("messages", []):
+                history.append({
+                    "role": "assistant",
+                    "text": message.get("text", ""),
+                    "at": datetime.now(IST).isoformat(),
+                })
+            save_conversation(conversation_id, conversation)
+        return result
+
+    return wrapped
 
 
 def client_for(api_key: str) -> TMSClient:
@@ -408,6 +434,8 @@ def process_due_followups(now=None):
                 ),
             })
 
+        save_conversation(conversation_id, conversation)
+
     return due_messages
 
 
@@ -456,6 +484,12 @@ def start_conversation(request: StartConversationRequest):
         "reason_code": reason_code,
         "city": city,
         "state": initial_state,
+        "resolved_action": None,
+        "messages": [{
+            "role": "assistant",
+            "text": opening_message(reason_code),
+            "at": now.isoformat(),
+        }],
         "pending_schedule": None,
         "schedule_text": "",
         "pending_address": None,
@@ -466,6 +500,7 @@ def start_conversation(request: StartConversationRequest):
         "reminder_sent_at": None,
         "ops_handoff_at": None,
     }
+    save_conversation(conversation_id, conversations[conversation_id])
 
     return {
         "conversation_id": conversation_id,
@@ -474,6 +509,7 @@ def start_conversation(request: StartConversationRequest):
 
 
 @app.post("/api/eval/conversations/{conversation_id}/messages")
+@persist_customer_turn
 def receive_customer_message(
     conversation_id: str,
     request: CustomerMessageRequest,
@@ -513,6 +549,7 @@ def receive_customer_message(
         finally:
             client.close()
 
+        conversation["resolved_action"] = "opt_out"
         reply = "Understood. We won't message you again."
         conversation["state"] = "closed"
         conversation["closed_reply"] = reply
@@ -543,6 +580,7 @@ def receive_customer_message(
             finally:
                 client.close()
 
+            conversation["resolved_action"] = "prepaid"
             reply = "Done. This order is now set to prepaid."
             if result.get("payment_link"):
                 reply += f" Use this payment link: {result['payment_link']}"
@@ -671,6 +709,7 @@ def receive_customer_message(
                 finally:
                     client.close()
 
+                conversation["resolved_action"] = "address_update"
                 reply = (
                     "Thanks. The corrected address has been saved for the "
                     "next delivery attempt."
@@ -836,6 +875,7 @@ def receive_customer_message(
                 finally:
                     client.close()
 
+                conversation["resolved_action"] = "rto"
                 reply = (
                     "Understood. The shipment has been marked for return to origin."
                 )
@@ -934,6 +974,7 @@ def receive_customer_message(
                 finally:
                     client.close()
 
+                conversation["resolved_action"] = "reattempt"
                 reply = (
                     f"Confirmed. Your delivery is scheduled for {schedule['date']} "
                     f"in the {schedule['slot']} slot."
