@@ -8,9 +8,10 @@ from functools import wraps
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from app.auth import auth_enabled, verify_basic_auth
 from app.llm_client import LLMClientError, interpret_customer_message
 from app.tms_client import TMSAPIError, TMSClient
 from app.conversation_store import load_conversations, save_conversation
@@ -40,12 +41,15 @@ NDR_HANDOFF_AFTER_MINUTES = max(
     _minutes_setting("NDR_HANDOFF_AFTER_MINUTES", 90),
 )
 
-app = FastAPI(title="Dellivery NDR Rescue")
+app = FastAPI(
+    title="Dellivery NDR Rescue",
+    dependencies=[Depends(verify_basic_auth)] if auth_enabled() else [],
+)
 
 
 class StartConversationRequest(BaseModel):
     awb: str
-    tms_api_key: str
+    tms_api_key: str | None = None
 
 
 class CustomerMessageRequest(BaseModel):
@@ -473,7 +477,11 @@ def health():
 
 @app.post("/api/eval/conversations")
 def start_conversation(request: StartConversationRequest):
-    client = client_for(request.tms_api_key)
+    api_key = os.getenv("TMS_API_KEY") or request.tms_api_key
+    if not api_key:
+        raise HTTPException(status_code=500, detail="TMS_API_KEY is not configured")
+
+    client = client_for(api_key)
     try:
         result = client._request(
             "GET", "/v1/ndr", params={"awb": request.awb}
@@ -507,7 +515,7 @@ def start_conversation(request: StartConversationRequest):
 
     conversations[conversation_id] = {
         "awb": request.awb,
-        "tms_api_key": request.tms_api_key,
+        "tms_api_key": api_key,
         "reason_code": reason_code,
         "city": city,
         "state": initial_state,
