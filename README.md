@@ -2,6 +2,10 @@
 
 A FastAPI demo for handling non-delivery reports (NDRs) through a customer conversation and a lightweight Ops dashboard.
 
+**Live demo:** [Open Delivery Ops](https://dellivery-ndr-rescue-r2bh.onrender.com/ops)
+
+Demo uses the TMS sandbox. Customer messages are simulated through the API; Ops replies are recorded in the transcript.
+
 ## What it does
 
 - Reads an NDR from the Dellivery TMS sandbox.
