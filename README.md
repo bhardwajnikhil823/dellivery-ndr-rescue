@@ -85,3 +85,10 @@ Latest result: 300 sample rows passed, zero errors.
 - Cost per rescued shipment is not calculated because cost data is not available.
 - The API and Ops screen are intended for a local demo; they do not include production authentication.
 
+
+## Live demo
+
+- Ops dashboard: https://dellivery-ndr-rescue-r2bh.onrender.com/ops
+- Storage: Neon Postgres
+- Hosting: Render free instance; the first request after inactivity may take longer.
+- Customer messaging: Ops replies are recorded in the demo transcript; no SMS or WhatsApp channel is connected.
